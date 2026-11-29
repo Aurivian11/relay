@@ -10,8 +10,9 @@
 #  系统：Debian / Ubuntu / Alpine（OpenRC）/ CentOS 系
 # =============================================================
 set -o pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"   # cron 里 PATH 很短，找不到 ufw / rc-service 等
 
-RELAY_VER="1.2.0"
+RELAY_VER="1.2.1"
 SCRIPT_URL="${RELAY_URL:-https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh}"
 
 BASE=/etc/relay
@@ -767,7 +768,19 @@ acme_issue() {   # acme_issue 名字...：申请 IP 证书装到 $HUB/<第一个
   $ACME --install-cert -d "$m" --ecc --key-file "$HUB/$m/key.pem" --fullchain-file "$HUB/$m/cert.pem" \
     --reloadcmd "$HUB/reload.sh $m" >>"$ACME_LOG" 2>&1
   chmod 644 "$HUB/$m/cert.pem" 2>/dev/null; chmod 600 "$HUB/$m/key.pem" 2>/dev/null
-  [[ -s $HUB/$m/cert.pem && -s $HUB/$m/key.pem ]]
+  [[ -s $HUB/$m/cert.pem && -s $HUB/$m/key.pem ]] && return 0
+  [[ $existed == 0 ]] && { acme_forget "$m"; rm -rf "${HUB:?}/$m"; }
+  return 1
+}
+socat_install() {   # HTTPS 订阅要用 socat（沿用别的程序的证书时可能还没装）
+  command -v socat >/dev/null 2>&1 && return 0
+  case $PKG in
+    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat >/dev/null 2>&1 \
+           || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat >/dev/null; } ;;
+    apk) apk add --no-cache socat >/dev/null ;;
+    dnf|yum) $PKG install -y -q socat >/dev/null ;;
+  esac
+  command -v socat >/dev/null 2>&1
 }
 cert_obtain() {   # cert_obtain "名字组1" ["名字组2"...]：先沿用本机现成的证书，没有再申请 -> GOT_NAMES
   local t p m
@@ -823,14 +836,20 @@ cert_cron_set() {
   if [[ $1 == on ]]; then printf '%s\n%s\n' "$cur" "$CRON_LINE" | sed '/^$/d' | crontab -
   else printf '%s\n' "$cur" | sed '/^$/d' | crontab -; fi
 }
-cert_cron() {   # 每小时：①证书换了就重启订阅 ②自己管的证书快过期（自动续签失败）就重新申请
-  ca_cert || return 0
+cert_cron() {   # 每小时：①证书换了就重启订阅 ②证书快过期 / 不见了（自动续签失败、沿用的证书没人续签了）就重新申请
+  [[ -n $CERT_NAMES ]] && sub_on || return 0
   cert_sync
   local m; m=$(cert_main)
-  hub_managed "$m" || return 0
-  cert_ok_for 172800 && return 0
-  echo "[$(date '+%F %T')] 证书 $(cert_expiry) 到期，自动续签没成功，重新申请" >>"$ACME_LOG"
-  $ACME --renew -d "$m" --ecc --force >>"$ACME_LOG" 2>&1 || NONINT=1 cert_get >>"$ACME_LOG" 2>&1
+  ca_cert && cert_ok_for 172800 && return 0
+  if hub_managed "$m"; then
+    echo "[$(date '+%F %T')] 证书 $(cert_expiry) 到期，自动续签没成功，重新申请" >>"$ACME_LOG"
+    if $ACME --renew -d "$m" --ecc --force >>"$ACME_LOG" 2>&1; then cert_sync; ca_cert && cert_ok_for 0 && return 0; fi
+  elif acme_conf "$m" >/dev/null && ca_cert && cert_ok_for 0; then
+    return 0   # 沿用的别的程序（如 3x-ui）的证书：它还在管理、还没过期，由它续签
+  else
+    echo "[$(date '+%F %T')] 沿用的证书不见了 / 过期了 / 没有程序续签了，relay 自己申请" >>"$ACME_LOG"
+  fi
+  NONINT=1 cert_get >>"$ACME_LOG" 2>&1 && sub_svc write
   cert_sync
 }
 
@@ -865,6 +884,7 @@ After=network-online.target
 [Service]
 ExecStart=$cl
 Restart=on-failure
+SuccessExitStatus=143
 
 [Install]
 WantedBy=multi-user.target
@@ -979,6 +999,7 @@ sub_enable() {
     open_port "$( . "$SUB_ENV"; echo "$PORT")" tcp
   fi
   ca_cert || { yellow "订阅改用 HTTPS，准备 IP 证书..."; cert_get; }   # 本机已有 onekey / 3x-ui 的证书就直接沿用
+  ca_cert && { socat_install || yellow "socat 安装失败，订阅先用 HTTP"; }
   sub_svc write; gen_sub; sub_svc restart; sleep 1
   [[ $(sub_svc status) == active ]] || { red "订阅服务启动失败"; return 1; }
   cert_fp >"$BASE/cert.fp" 2>/dev/null
