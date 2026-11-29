@@ -11,11 +11,11 @@
 # =============================================================
 set -o pipefail
 
-RELAY_VER="1.1.1"
+RELAY_VER="1.2.0"
 SCRIPT_URL="${RELAY_URL:-https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh}"
 
 BASE=/etc/relay
-LINES=$BASE/lines          # 每条线路一个 .env
+LINE_DIR=$BASE/lines          # 每条线路一个 .env
 CONF=$BASE/xray.json
 BIN=/usr/local/bin/xray-relay
 CMD=/usr/local/bin/relay
@@ -82,7 +82,7 @@ rand_port() {
   local p
   for _ in $(seq 1 50); do
     p=$(( (RANDOM << 15 | RANDOM) % 50001 + 10000 ))
-    port_used "$p" || grep -qs "IN_PORT='$p'" "$LINES"/*.env || { echo "$p"; return; }
+    port_used "$p" || grep -qs "IN_PORT='$p'" "$LINE_DIR"/*.env || { echo "$p"; return; }
   done
   echo 34568
 }
@@ -276,16 +276,16 @@ hp() { [[ $1 == *:* ]] && echo "[$1]:$2" || echo "$1:$2"; }   # 地址:端口（
 reach() { timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; }
 
 # ---------------- 线路 ----------------
-# 线路文件 $LINES/ID.env：
+# 线路文件 $LINE_DIR/ID.env：
 #   NAME IN_TYPE IN_PORT  (REALITY: UUID SNI PRIV PUB SID | SS: IN_METHOD IN_PASS)
 #   LN=落地个数；第 k 个落地：Lk_HOST Lk_PORT Lk_METHOD Lk_PASS  [Lk_HOP_HOST Lk_HOP_PORT Lk_HOP_METHOD Lk_HOP_PASS]
 #   多个落地时自动选延迟最低的可用落地，挂了自动切换
 # 1.0 版的线路（LAND_* / HOP_*）读取时自动当成 1 个落地
-line_ids() { ls "$LINES"/*.env 2>/dev/null | sed 's#.*/##; s#\.env$##' | sort -n; }
+line_ids() { ls "$LINE_DIR"/*.env 2>/dev/null | sed 's#.*/##; s#\.env$##' | sort -n; }
 next_id() { local m; m=$(line_ids | tail -1); echo $(( ${m:-0} + 1 )); }
 save_line() {   # save_line ID KEY=VAL ...
-  local f=$LINES/$1.env; shift
-  mkdir -p "$LINES"; : >"$f.tmp"; chmod 600 "$f.tmp"
+  local f=$LINE_DIR/$1.env; shift
+  mkdir -p "$LINE_DIR"; : >"$f.tmp"; chmod 600 "$f.tmp"
   local kv; for kv in "$@"; do printf "%s=%q\n" "${kv%%=*}" "${kv#*=}" >>"$f.tmp"; done
   mv -f "$f.tmp" "$f"
 }
@@ -294,7 +294,7 @@ load_line() {   # -> NAME IN_* LN 和数组 LH LP LM LW（落地）HH HP HM HW�
   NAME=""; IN_TYPE=""; IN_PORT=""; UUID=""; SNI=""; PRIV=""; PUB=""; SID=""; IN_METHOD=""; IN_PASS=""
   LN=0; LAND_HOST=""; LAND_PORT=""; LAND_METHOD=""; LAND_PASS=""; HOP_HOST=""; HOP_PORT=""; HOP_METHOD=""; HOP_PASS=""
   LH=(); LP=(); LM=(); LW=(); HH=(); HP=(); HM=(); HW=()
-  . "$LINES/$1.env"
+  . "$LINE_DIR/$1.env"
   if [[ $LN == 0 && -n $LAND_HOST ]]; then   # 1.0 格式
     LN=1; LH[1]=$LAND_HOST; LP[1]=$LAND_PORT; LM[1]=$LAND_METHOD; LW[1]=$LAND_PASS
     HH[1]=$HOP_HOST; HP[1]=$HOP_PORT; HM[1]=$HOP_METHOD; HW[1]=$HOP_PASS
@@ -440,7 +440,7 @@ pick_line() {   # -> PICKED
   local ids; ids=$(line_ids); [[ -n $ids ]] || { yellow "还没有线路"; return 1; }
   brief
   local c; read -r -p "输入线路编号: " c || return 1
-  [[ -f $LINES/$c.env ]] || { red "没有这条线路"; return 1; }
+  [[ -f $LINE_DIR/$c.env ]] || { red "没有这条线路"; return 1; }
   PICKED=$c
 }
 pick_land() {   # 已 load_line -> PK（只有 1 个落地时直接选它）
@@ -469,7 +469,7 @@ test_lines() {   # test_lines [ID...]：①从入口走一遍完整线路 ②每
   local td ins=() outs=() rules=() ID k o port=15100; td=$(mktemp -d)
   declare -A EP LPORT
   for ID in "${ids[@]}"; do
-    [[ -f $LINES/$ID.env ]] || { red "没有线路 $ID"; continue; }
+    [[ -f $LINE_DIR/$ID.env ]] || { red "没有线路 $ID"; continue; }
     load_line "$ID"
     EP[$ID]=$port
     ins+=("$(jq -nc --arg t "t$ID" --argjson p $port '{tag:$t,listen:"127.0.0.1",port:$p,protocol:"socks",settings:{udp:true}}')")
@@ -593,7 +593,7 @@ add_line() {
   xray_ver_ask
   store_line "$ID"
   open_port "$IN_PORT" both
-  if ! apply; then rm -f "$LINES/$ID.env"; apply >/dev/null 2>&1; red "添加失败，已撤销"; return 1; fi
+  if ! apply; then rm -f "$LINE_DIR/$ID.env"; apply >/dev/null 2>&1; red "添加失败，已撤销"; return 1; fi
   green "线路 [$ID] $NAME 已添加"
   show_line "$ID"
   sub_on && yellow "订阅已自动更新，客户端点「更新订阅」就能看到新线路"
@@ -628,9 +628,9 @@ edit_line() {   # 改落地 / 跳板，入口（客户端链接）不变
     6) local n; n=$(ask "新名称" "$NAME"); NAME=${n//[\"\'\\]/} ;;
     *) return ;;
   esac
-  local bak; bak=$(cat "$LINES/$ID.env")
+  local bak; bak=$(cat "$LINE_DIR/$ID.env")
   store_line "$ID"
-  if ! apply; then printf '%s\n' "$bak" >"$LINES/$ID.env"; apply >/dev/null 2>&1; red "修改失败，已恢复"; return 1; fi
+  if ! apply; then printf '%s\n' "$bak" >"$LINE_DIR/$ID.env"; apply >/dev/null 2>&1; red "修改失败，已恢复"; return 1; fi
   load_line "$ID"
   if [[ $c == 6 ]]; then green "已改名为 $NAME（客户端里的名称要重新导入或更新订阅才会变）"
   else green "已修改（客户端链接不变，不用重新导入）"; echo "线路：$(route_text)"; test_lines "$ID"; fi
@@ -638,22 +638,223 @@ edit_line() {   # 改落地 / 跳板，入口（客户端链接）不变
 del_line() {   # del_line [ID]
   local ID=$1
   if [[ -z $ID ]]; then pick_line || return; ID=$PICKED; fi
-  [[ -f $LINES/$ID.env ]] || { red "没有线路 $ID"; return 1; }
-  load_line "$ID"; local n=$NAME; rm -f "$LINES/$ID.env"; apply
+  [[ -f $LINE_DIR/$ID.env ]] || { red "没有线路 $ID"; return 1; }
+  load_line "$ID"; local n=$NAME; rm -f "$LINE_DIR/$ID.env"; apply
   green "线路 [$ID] $n 已删除"
 }
 
-# ---------------- 订阅（小火箭 / Clash 一次导入全部线路） ----------------
+# ---------------- 证书（给订阅开 HTTPS 用；和本机 onekey / 3x-ui 共用同一张，不重复申请） ----------------
+CERT_DIR=$BASE/cert
+CERT_ENV=$BASE/cert.env
+ACME_HOME=/root/.acme.sh
+ACME=$ACME_HOME/acme.sh
+ACME_LOG=$BASE/acme.log
+CERT_NAMES=""
+[[ -f $CERT_ENV ]] && . "$CERT_ENV"
+save_cert_env() { mkdir -p "$BASE"; printf "CERT_NAMES='%s'\n" "$CERT_NAMES" >"$CERT_ENV"; chmod 600 "$CERT_ENV"; }
+ca_cert() { [[ -n $CERT_NAMES && -s $CERT_DIR/cert.pem ]]; }
+cert_main() { echo "${CERT_NAMES%% *}"; }
+cert_ok_for() { openssl x509 -checkend "$1" -noout -in "$CERT_DIR/cert.pem" >/dev/null 2>&1; }
+cert_expiry() {
+  [[ -s $CERT_DIR/cert.pem ]] || return
+  local e; e=$(openssl x509 -enddate -noout -in "$CERT_DIR/cert.pem" | cut -d= -f2)
+  date -d "$e" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$e"
+}
+cert_warn() {
+  ca_cert || return 0
+  if ! cert_ok_for 0; then red "警告：证书已于 $(cert_expiry) 过期，HTTPS 订阅现在打不开！"
+  elif ! cert_ok_for 172800; then red "警告：证书 $(cert_expiry) 到期，自动续签好像没成功"
+  else return 0; fi
+  yellow "  常见原因：TCP 80 和 443 端口都被占用，或被服务商防火墙拦截（日志：$ACME_LOG）"
+}
+tcp_busy() { ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
+port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*' | head -1 | cut -d'"' -f2; }
+
+# 共用证书：本脚本申请的证书由 acme.sh 装到 /etc/ipcert/<IP>/，续签后运行 hooks/ 里每个程序的重启命令；
+# 机器上已经有别的程序（onekey / 3x-ui 等）用 acme.sh 申请过同一个 IP 的证书时，直接沿用，绝不改动它，
+# 由每小时的 relay cert cron 发现证书换了再重启订阅服务
+HUB=/etc/ipcert
+ME=relay
+acme_conf() { local c; for c in "$ACME_HOME/${1}_ecc/$1.conf" "$ACME_HOME/$1/$1.conf"; do [[ -f $c ]] && { echo "$c"; return 0; }; done; return 1; }
+acme_paths() {   # acme_paths 名字 -> "证书 私钥"（acme.sh 记录的安装位置）
+  local c; c=$(acme_conf "$1") || return 1
+  ( Le_RealFullChainPath=""; Le_RealKeyPath=""; . "$c" >/dev/null 2>&1
+    [[ -n $Le_RealFullChainPath && -n $Le_RealKeyPath ]] && echo "$Le_RealFullChainPath $Le_RealKeyPath" )
+}
+hub_managed() { [[ $(acme_paths "$1" 2>/dev/null) == "$HUB/$1/cert.pem $HUB/$1/key.pem" ]]; }
+legacy_own() { [[ $(acme_paths "$1" 2>/dev/null) == "$CERT_DIR/cert.pem $CERT_DIR/key.pem" ]]; }
+cert_has() {   # cert_has 证书文件 名字...：证书包含全部名字
+  local f=$1 n; shift
+  for n in "$@"; do
+    if [[ $n =~ ^[0-9.]+$ || $n == *:* ]]; then openssl x509 -noout -checkip "$n" -in "$f" 2>/dev/null | grep -q "does match" || return 1
+    else openssl x509 -noout -checkhost "$n" -in "$f" 2>/dev/null | grep -q "does match" || return 1; fi
+  done
+}
+hub_find() {   # hub_find 名字... -> "证书 私钥"：机器上已有、还能用 2 天以上、包含全部名字的证书
+  local p c k; p=$(acme_paths "$1") || return 1
+  c=${p%% *}; k=${p#* }
+  [[ $c == "$CERT_DIR/cert.pem" ]] && return 1
+  [[ -s $c && -s $k ]] && openssl x509 -checkend 172800 -noout -in "$c" >/dev/null 2>&1 && cert_has "$c" "$@" || return 1
+  echo "$c $k"
+}
+hub_write_reload() {
+  mkdir -p "$HUB"; chmod 755 "$HUB"
+  cat >"$HUB/reload.sh" <<'EOF'
+#!/bin/sh
+# acme.sh 续签后调用：运行用到这张证书的每个程序（onekey / relay）的重启命令
+for h in /etc/ipcert/"$1"/hooks/*; do [ -x "$h" ] && "$h"; done
+exit 0
+EOF
+  chmod 755 "$HUB/reload.sh"
+}
+hub_join() {
+  hub_managed "$1" || return 0
+  mkdir -p "$HUB/$1/hooks"
+  printf '#!/bin/sh\n%s cert reload >/dev/null 2>&1\n' "$CMD" >"$HUB/$1/hooks/$ME"; chmod 755 "$HUB/$1/hooks/$ME"
+}
+hub_leave() {   # 本脚本不再用这张证书；没有程序用了才停止续签
+  [[ -n $1 ]] || return 0
+  rm -f "$HUB/$1/hooks/$ME"
+  if hub_managed "$1"; then
+    [[ -z $(ls -A "$HUB/$1/hooks" 2>/dev/null) ]] && { acme_forget "$1"; rm -rf "${HUB:?}/$1"; }
+    [[ -z $(find "$HUB" -mindepth 1 -maxdepth 1 -type d 2>/dev/null) ]] && rm -rf "${HUB:?}"   # 一张证书都没了就整个删掉
+  fi
+  return 0
+}
+cert_link() {
+  mkdir -p "$CERT_DIR"; rm -f "$CERT_DIR/cert.pem" "$CERT_DIR/key.pem"
+  ln -s "$1" "$CERT_DIR/cert.pem"; ln -s "$2" "$CERT_DIR/key.pem"
+}
+cert_src() {
+  if hub_managed "$(cert_main)"; then echo "自动续签"
+  else echo "沿用本机 $(acme_paths "$(cert_main)" 2>/dev/null | awk '{print $1}') 的证书，由申请它的程序续签"; fi
+}
+acme_install() {
+  [[ -x $ACME ]] && return
+  yellow "安装 acme.sh（申请证书 + 自动续签）..."
+  case $PKG in
+    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat cron >/dev/null 2>&1 \
+           || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat cron >/dev/null; }
+         systemctl enable --now cron >/dev/null 2>&1 ;;
+    apk) apk add --no-cache socat >/dev/null; rc-update add crond default >/dev/null 2>&1; rc-service crond start >/dev/null 2>&1 ;;
+    dnf|yum) $PKG install -y -q socat cronie >/dev/null; systemctl enable --now crond >/dev/null 2>&1 ;;
+  esac
+  command -v socat >/dev/null 2>&1 || { red "socat 安装失败"; return 1; }
+  ( cd /tmp && curl -fsSL https://get.acme.sh | sh ) >>"$ACME_LOG" 2>&1
+  [[ -x $ACME ]] || { red "acme.sh 安装失败（日志：$ACME_LOG）"; return 1; }
+  $ACME --upgrade --auto-upgrade >/dev/null 2>&1
+}
+acme_forget() {
+  [[ -x $ACME && -n $1 ]] || return 0
+  $ACME --remove -d "$1" --ecc >/dev/null 2>&1; $ACME --remove -d "$1" >/dev/null 2>&1
+  rm -rf "${ACME_HOME:?}/$1" "${ACME_HOME:?}/$1_ecc"
+}
+acme_issue() {   # acme_issue 名字...：申请 IP 证书装到 $HUB/<第一个名字>/（先试 TCP 80，再试 443）
+  local args=() n p ok=0 mode=() m=$1 existed=0
+  for n in "$@"; do args+=(-d "$n"); done
+  acme_conf "$m" >/dev/null && existed=1
+  for p in 80 443; do
+    if tcp_busy "$p"; then yellow "TCP $p 端口被 $(port_owner "$p") 占用，不能用它验证"; continue; fi
+    [[ $p == 80 ]] && mode=(--standalone --httpport 80) || mode=(--alpn --tlsport 443)
+    open_port "$p" tcp
+    yellow "向 Let's Encrypt 申请 IP 证书：$*（用 TCP $p 端口验证，约半分钟）..."
+    if $ACME --issue "${args[@]}" "${mode[@]}" --server letsencrypt --keylength ec-256 --force \
+         --certificate-profile shortlived --days 3 >>"$ACME_LOG" 2>&1; then ok=1; break; fi
+    [[ $existed == 0 ]] && acme_forget "$m"; yellow "TCP $p 端口验证没通过"
+  done
+  [[ $ok == 1 ]] || return 1
+  hub_write_reload; mkdir -p "$HUB/$m"
+  $ACME --install-cert -d "$m" --ecc --key-file "$HUB/$m/key.pem" --fullchain-file "$HUB/$m/cert.pem" \
+    --reloadcmd "$HUB/reload.sh $m" >>"$ACME_LOG" 2>&1
+  chmod 644 "$HUB/$m/cert.pem" 2>/dev/null; chmod 600 "$HUB/$m/key.pem" 2>/dev/null
+  [[ -s $HUB/$m/cert.pem && -s $HUB/$m/key.pem ]]
+}
+cert_obtain() {   # cert_obtain "名字组1" ["名字组2"...]：先沿用本机现成的证书，没有再申请 -> GOT_NAMES
+  local t p m
+  for t in "$@"; do
+    # shellcheck disable=SC2086
+    if p=$(hub_find $t); then
+      # shellcheck disable=SC2086
+      cert_link $p; GOT_NAMES=$t; hub_join "${t%% *}"
+      green "本机已有能用的证书（${p%% *}），直接沿用，不重复申请"; return 0
+    fi
+  done
+  acme_install || return 1
+  for t in "$@"; do
+    m=${t%% *}
+    if acme_conf "$m" >/dev/null && ! hub_managed "$m"; then
+      yellow "$m 已有别的程序（如 3x-ui）管理的证书，但不包含需要的地址或快过期了；不去改动它"; continue
+    fi
+    # shellcheck disable=SC2086
+    if acme_issue $t; then cert_link "$HUB/$m/cert.pem" "$HUB/$m/key.pem"; GOT_NAMES=$t; hub_join "$m"; return 0; fi
+  done
+  return 1
+}
+cert_get() {   # 订阅 HTTPS 用的 IP 证书（IPv4+IPv6 一起申请失败时再分别单独试）
+  [[ -z $IP4$IP6 ]] && get_ip
+  local tries=()
+  if [[ -n $IP4 && -n $IP6 ]]; then tries=("$IP4 $IP6" "$IP4" "$IP6"); else tries=("$IP4$IP6"); fi
+  if ! cert_obtain "${tries[@]}"; then
+    red "IP 证书申请失败：TCP 80 或 443 端口至少要有一个空着、能从外网访问（日志：$ACME_LOG）"; return 1
+  fi
+  CERT_NAMES=$GOT_NAMES; save_cert_env; cert_cron_set on; cert_fp >"$BASE/cert.fp" 2>/dev/null
+  green "证书：IP 证书（${CERT_NAMES// / + }，$(cert_src)），到期 $(cert_expiry)"
+}
+cert_release() {   # 不用了：本脚本退出这张证书（本机 onekey 还在用的话照常续签）
+  [[ -n $CERT_NAMES ]] || return 0
+  hub_leave "$(cert_main)"; cert_cron_set off
+  rm -f "$CERT_DIR/cert.pem" "$CERT_DIR/key.pem" "$CERT_ENV" "$BASE/cert.fp"; CERT_NAMES=""
+}
+cert_fp() { [[ -s $CERT_DIR/cert.pem ]] && openssl x509 -noout -fingerprint -sha256 -in "$CERT_DIR/cert.pem" 2>/dev/null; }
+cert_reload() {   # 证书续签后重启订阅服务（acme.sh 续签后自动调用 relay cert reload）
+  sub_on && sub_https && sub_svc restart
+  cert_fp >"$BASE/cert.fp" 2>/dev/null
+  return 0
+}
+cert_sync() {
+  ca_cert || return 0
+  local fp; fp=$(cert_fp) || return 0
+  [[ $fp == "$(cat "$BASE/cert.fp" 2>/dev/null)" ]] || cert_reload
+}
+CRON_LINE="27 * * * * $CMD cert cron >/dev/null 2>&1"
+cert_cron_set() {
+  command -v crontab >/dev/null 2>&1 || return 0
+  local cur; cur=$(crontab -l 2>/dev/null | grep -vF "$CMD cert cron")
+  if [[ $1 == on ]]; then printf '%s\n%s\n' "$cur" "$CRON_LINE" | sed '/^$/d' | crontab -
+  else printf '%s\n' "$cur" | sed '/^$/d' | crontab -; fi
+}
+cert_cron() {   # 每小时：①证书换了就重启订阅 ②自己管的证书快过期（自动续签失败）就重新申请
+  ca_cert || return 0
+  cert_sync
+  local m; m=$(cert_main)
+  hub_managed "$m" || return 0
+  cert_ok_for 172800 && return 0
+  echo "[$(date '+%F %T')] 证书 $(cert_expiry) 到期，自动续签没成功，重新申请" >>"$ACME_LOG"
+  $ACME --renew -d "$m" --ecc --force >>"$ACME_LOG" 2>&1 || NONINT=1 cert_get >>"$ACME_LOG" 2>&1
+  cert_sync
+}
+
+# ---------------- 订阅（小火箭 / Clash 一次导入全部线路；有证书时走 HTTPS） ----------------
 SUB_ENV=$BASE/sub.env
 WWW=$BASE/www
 SUB_SVC=relay-sub
 sub_on() { [[ -f $SUB_ENV ]]; }
+sub_https() { ca_cert && command -v socat >/dev/null 2>&1; }
 httpd_cmd() {   # busybox httpd（Debian 在 busybox 里，Alpine 在 busybox-extras 里）
   if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx httpd; then echo "$(command -v busybox) httpd"
   elif command -v busybox-extras >/dev/null 2>&1; then echo "$(command -v busybox-extras) httpd"; fi
 }
+sub_cmdline() {   # HTTPS = socat 做 TLS + busybox httpd -i；HTTP = busybox httpd
+  local port h pf=""; port=$( . "$SUB_ENV" 2>/dev/null; echo "$PORT"); h=$(httpd_cmd)
+  if sub_https; then
+    [[ -f /proc/net/if_inet6 ]] && pf=",pf=ip6,ipv6only=0"
+    echo "$(command -v socat) OPENSSL-LISTEN:$port,reuseaddr,fork,cert=$CERT_DIR/cert.pem,key=$CERT_DIR/key.pem,verify=0$pf 'EXEC:$h -i -h $WWW'"
+  else
+    echo "$h -f -p $port -h $WWW"
+  fi
+}
 sub_svc() {   # sub_svc write|restart|status|remove
-  local port; port=$( . "$SUB_ENV" 2>/dev/null; echo "$PORT")
+  local cl; cl=$(sub_cmdline)
   if [[ $INIT == systemd ]]; then
     case $1 in
       write) cat >/etc/systemd/system/$SUB_SVC.service <<EOF
@@ -662,7 +863,7 @@ Description=Relay subscription
 After=network-online.target
 
 [Service]
-ExecStart=$(httpd_cmd) -f -p $port -h $WWW
+ExecStart=$cl
 Restart=on-failure
 
 [Install]
@@ -674,13 +875,12 @@ EOF
       remove) systemctl disable --now $SUB_SVC >/dev/null 2>&1; rm -f /etc/systemd/system/$SUB_SVC.service; systemctl daemon-reload ;;
     esac
   else
-    local h; h=$(httpd_cmd)
     case $1 in
       write) cat >/etc/init.d/$SUB_SVC <<EOF
 #!/sbin/openrc-run
 name="$SUB_SVC"
-command="${h%% *}"
-command_args="${h#* } -f -p $port -h $WWW"
+command="${cl%% *}"
+command_args="${cl#* }"
 command_background=true
 pidfile="/run/$SUB_SVC.pid"
 depend() { need net; }
@@ -743,8 +943,14 @@ EOF
     fi
     chmod -R go-rwx "$WWW" )
 }
+sub_hosts() {   # HTTPS 时订阅地址只能用证书里有的 IP
+  local h out=""
+  if sub_https; then for h in $(entry_hosts); do cert_has "$CERT_DIR/cert.pem" "$h" && out+="$h "; done; fi
+  echo "${out:-$(entry_hosts)}"
+}
 sub_url() {   # sub_url sub|clash.yaml
-  ( . "$SUB_ENV"; local h; h=$(entry_hosts | awk '{print $1}'); [[ $h == *:* ]] && h="[$h]"; echo "http://$h:$PORT/$TOKEN/$1" )
+  ( . "$SUB_ENV"; local s=http h; sub_https && s=https
+    h=$(sub_hosts | awk '{print $1}'); [[ $h == *:* ]] && h="[$h]"; echo "$s://$h:$PORT/$TOKEN/$1" )
 }
 qr() { [[ $NONINT != 1 ]] && command -v qrencode >/dev/null 2>&1 && qrencode -t ANSIUTF8 "$1"; }
 import_info() {
@@ -757,9 +963,12 @@ import_info() {
   blue "【订阅 · 小火箭 Shadowrocket / v2rayN】"
   echo "订阅地址：$su"
   qr "sub://$(printf '%s' "$su" | base64 | tr -d '\n')#relay"
+  if sub_https; then green "订阅走 HTTPS（IP 证书，$(cert_src)），传输中别人看不到内容"
+  else yellow "订阅现在是明文 HTTP（没拿到证书）；TCP 80 或 443 能从外网访问后，再运行 relay sub 会自动改成 HTTPS"; fi
   yellow "订阅地址等于全部线路的密码，不要公开；泄露后在订阅菜单里更换地址"
 }
 sub_enable() {
+  local was=""; sub_on && was=$(sub_url sub)
   if ! sub_on; then
     if [[ -z $(httpd_cmd) ]]; then
       case $PKG in apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq busybox >/dev/null ;; apk) apk add --no-cache busybox-extras >/dev/null ;; dnf|yum) $PKG install -y -q busybox >/dev/null ;; esac
@@ -768,11 +977,13 @@ sub_enable() {
     printf "PORT='%s'\nTOKEN='%s'\n" "$(rand_port)" "$(openssl rand -hex 16)" >"$SUB_ENV"; chmod 600 "$SUB_ENV"
     mkdir -p "$WWW"
     open_port "$( . "$SUB_ENV"; echo "$PORT")" tcp
-    sub_svc write
   fi
-  gen_sub; sub_svc restart; sleep 1
+  ca_cert || { yellow "订阅改用 HTTPS，准备 IP 证书..."; cert_get; }   # 本机已有 onekey / 3x-ui 的证书就直接沿用
+  sub_svc write; gen_sub; sub_svc restart; sleep 1
   [[ $(sub_svc status) == active ]] || { red "订阅服务启动失败"; return 1; }
+  cert_fp >"$BASE/cert.fp" 2>/dev/null
   green "订阅已开启（加线路 / 改线路后自动更新，客户端点「更新订阅」即可）"
+  [[ -n $was && $was != "$(sub_url sub)" ]] && yellow "订阅地址变了（$was → 新地址），客户端需重新导入"
   import_info
 }
 sub_reset() {
@@ -783,6 +994,7 @@ sub_reset() {
 sub_disable() {
   sub_on || { yellow "订阅未开启"; return; }
   sub_svc remove; rm -rf "$WWW" "$SUB_ENV"; green "订阅已关闭"
+  cert_release
 }
 sub_menu() {
   echo
@@ -801,7 +1013,9 @@ status() {
   if [[ -f $CONF ]]; then
     [[ $(svc status) == active ]] && green "$SVC：运行中" || red "$SVC：未运行"
   else yellow "还没有线路"; fi
-  sub_on && { [[ $(sub_svc status) == active ]] && green "$SUB_SVC（订阅）：运行中" || red "$SUB_SVC（订阅）：未运行"; }
+  sub_on && { [[ $(sub_svc status) == active ]] && green "$SUB_SVC（订阅，$(sub_https && echo HTTPS || echo HTTP)）：运行中" || red "$SUB_SVC（订阅）：未运行"; }
+  ca_cert && echo "证书：IP 证书（${CERT_NAMES// / + }，$(cert_src)），到期 $(cert_expiry)"
+  cert_warn
   [[ -x $BIN ]] && echo "Xray：$(xray_cur)$([[ $XRAY_VER == compat ]] && echo "（兼容版，REALITY 对 Xray / sing-box / mihomo 客户端都能连）")"
   echo "线路："; brief
   echo
@@ -829,9 +1043,22 @@ self_update() {
   "$CMD" migrate
   green "脚本已更新：v$RELAY_VER → v$nv（线路和客户端链接不变）"
 }
-migrate() {   # 新版第一次运行：把旧格式线路存成新格式、重新生成配置
+recover_lines() {   # 1.0–1.2.0 在终端里运行时，线路文件可能被存到「当前目录/终端行数/编号.env」（和 bash 的 LINES 变量重名），找回来
+  local f id n=0
+  for f in /root/[0-9]*/[0-9]*.env /home/*/[0-9]*/[0-9]*.env /tmp/[0-9]*/[0-9]*.env /[0-9]*/[0-9]*.env; do
+    [[ -f $f ]] && grep -q "^IN_TYPE=" "$f" && grep -q "^IN_PORT=" "$f" || continue
+    id=$(next_id); mkdir -p "$LINE_DIR"; mv "$f" "$LINE_DIR/$id.env"; chmod 600 "$LINE_DIR/$id.env"
+    rmdir "$(dirname "$f")" 2>/dev/null; n=$((n + 1))
+  done
+  (( n > 0 )) && yellow "找回了 $n 条之前存错位置的线路（菜单 2 可以查看，不要的话菜单 5 删除）"
+  return 0
+}
+migrate() {   # 新版第一次运行：找回存错位置的线路，把旧格式线路存成新格式、重新生成配置
+  recover_lines
   local ID; for ID in $(line_ids); do load_line "$ID"; store_line "$ID"; done
-  [[ -n $(line_ids) ]] && apply >/dev/null 2>&1
+  [[ -n $(line_ids) || -f $CONF ]] && apply >/dev/null 2>&1   # 没有线路但还留着旧配置时也清理掉
+  if sub_on; then sub_svc write; sub_svc restart; fi   # 订阅服务按新写法重写（有证书时 HTTPS）
+  ca_cert && cert_cron_set on
   return 0
 }
 update_menu() {
@@ -854,6 +1081,7 @@ uninstall_all() {
     local a; read -r -p "确定删除全部中转线路并卸载？[Y/n]: " a || return; [[ $a == [nN] ]] && return
   fi
   svc_remove; sub_on && sub_svc remove
+  cert_release   # 本机 onekey 还在用这张证书的话照常续签
   rm -rf "$BASE" "$BIN" "$CMD" /etc/sysctl.d/99-relay-bbr.conf
   green "中转脚本已全部卸载（本机的 onekey / 3x-ui 不受影响）"
 }
@@ -868,7 +1096,7 @@ main_menu() {
     echo "  3) 测试线路（整条线路 + 每个落地单独测）"
     echo "  4) 修改线路（换落地 / 加备用落地 / 跳板，客户端链接不变）"
     echo "  5) 删除线路"
-    echo "  6) 订阅链接（小火箭 / Clash 一次导入全部线路）"
+    echo "  6) 订阅链接（小火箭 / Clash 一次导入全部线路，自动申请 IP 证书走 HTTPS）"
     echo "  7) 运行状态"
     echo "  8) 开启 BBR"
     echo "  9) 更新（脚本 / Xray 版本）"
@@ -903,7 +1131,8 @@ usage() {
       relay list             查看全部线路
       relay test [编号]      测试线路（整条 + 每个落地单独测）
       relay del <编号>       删除线路
-      relay sub [on|reset|off]  订阅：开启·查看 / 换地址 / 关闭
+      relay sub [on|reset|off]  订阅：开启·查看（自动用 IP 证书走 HTTPS）/ 换地址 / 关闭
+      relay cert [renew]     查看订阅证书 / 立即续签
       relay status           运行状态
       relay xray [compat|latest|v26.6.27]  查看 / 切换 Xray 版本
       relay update           更新脚本
@@ -912,7 +1141,7 @@ EOF
 }
 
 detect_os
-mkdir -p "$BASE" "$LINES"; chmod 700 "$BASE"
+mkdir -p "$BASE" "$LINE_DIR"; chmod 700 "$BASE"
 case $1 in
   "") install_deps; self_install; main_menu ;;
   add) NONINT=1; install_deps; self_install; add_line ;;
@@ -924,6 +1153,12 @@ case $1 in
   xray) if [[ -n $2 ]]; then set_xray_ver "$2"; else echo "Xray：$( [[ -x $BIN ]] && xray_cur || echo 未安装)（设置：$XRAY_VER）"; fi ;;
   update) self_update "$2" ;;
   migrate) migrate ;;
+  cert) case $2 in
+          reload) cert_reload ;;   # 续签后由 /etc/ipcert/reload.sh 调用
+          cron)   cert_cron ;;     # 每小时检查
+          renew)  if ca_cert && hub_managed "$(cert_main)"; then $ACME --renew -d "$(cert_main)" --ecc --force >>"$ACME_LOG" 2>&1 && { cert_sync; green "已续签，到期 $(cert_expiry)"; } || red "续签失败（日志：$ACME_LOG）"; elif ca_cert; then yellow "这张证书是$(cert_src | sed "s/^沿用//")；relay 不去续签它"; cert_sync; else yellow "还没有证书（开订阅时会自动申请）"; fi ;;
+          *) if ca_cert; then echo "证书：IP 证书（${CERT_NAMES// / + }，$(cert_src)），到期 $(cert_expiry)"; cert_warn; else echo "还没有证书（开订阅时会自动申请）"; fi ;;
+        esac ;;
   uninstall) NONINT=1 uninstall_all ;;
   -v|--version) echo "$RELAY_VER" ;;
   *) usage ;;
