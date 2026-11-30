@@ -29,7 +29,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh
 以后输入 `relay` 打开菜单：
 
 ```
-=========== Relay 中转一键脚本 v1.2.1 ===========
+=========== Relay 中转一键脚本 v1.2.2 ===========
   1) 添加线路（粘贴落地 ss:// 链接或手动填写，可加跳板 / 备用落地）
   2) 查看线路（客户端链接 / 二维码 / Clash）
   3) 测试线路（整条线路 + 每个落地单独测）
@@ -53,6 +53,8 @@ bash <(curl -Ls https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh
 ```
 
 把这一行复制到**中转机**上运行，就加好了一条 VLESS-REALITY 线路（中转机没装 relay 会先自动装上）。
+
+运行时只问一个问题：线路名称（显示在客户端里）。输入名字，比如「香港落地」；直接回车就用落地链接的名字（结尾的 `-v6` 会去掉）。也可以在命令里直接写名字，就不会再问：`NAME=香港落地 LAND='ss://...' relay add`。
 
 ## 在菜单里添加线路
 
@@ -88,7 +90,8 @@ bash <(curl -Ls https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh
 
 ```bash
 relay                       # 打开菜单
-LAND='ss://...' relay add                                  # 一层，入口 VLESS-REALITY
+LAND='ss://...' relay add                                  # 一层，入口 VLESS-REALITY（在终端里运行会问线路名称）
+NAME=香港落地 LAND='ss://...' relay add                    # 直接指定线路名称，不再问
 LAND='ss://落地' HOP='ss://跳板' NAME=落地TW relay add      # 两层
 LAND='ss://落地A ss://落地B' NAME=HK relay add             # 多个落地自动切换（空格隔开）
 LAND='ss://...' IN=ss PORT=20000 relay add                 # 入口用 SS，指定端口
@@ -155,7 +158,7 @@ relay 用自己单独的一份 Xray（`/usr/local/bin/xray-relay`），版本可
 | 指定版本号 | 自己填，如 v26.3.27 | — |
 
 - **菜单里第一次加线路**（本机还没装 relay 的 Xray）时会问选哪个，回车 = 兼容版。
-- **一键命令**（`relay add`）全自动不提问，默认兼容版；要别的版本在前面加 `XRAY_VER=`：
+- **一键命令**（`relay add`）除了线路名称不提问，默认兼容版；要别的版本在前面加 `XRAY_VER=`：
   `XRAY_VER=latest LAND='ss://...' relay add`
 - **以后换版本**：菜单 9（更新）里的 2 / 3 / 4，或 `relay xray compat|latest|v26.x.y`。换版本时先下载确认能运行才替换，失败自动换回，线路和客户端链接不变。
 

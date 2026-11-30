@@ -12,7 +12,7 @@
 set -o pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"   # cron 里 PATH 很短，找不到 ufw / rc-service 等
 
-RELAY_VER="1.2.1"
+RELAY_VER="1.2.2"
 SCRIPT_URL="${RELAY_URL:-https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh}"
 
 BASE=/etc/relay
@@ -565,6 +565,11 @@ ask_landing() {   # ask_landing k 标题：交互填第 k 个落地（可带跳�
     HH[k]=$HOP_HOST; HP[k]=$HOP_PORT; HM[k]=$HOP_METHOD; HW[k]=$HOP_PASS
   fi
 }
+name_default() {   # name_default 落地链接名 编号 -> 默认线路名
+  # 落地链接名结尾的 -v6 去掉：那只说明落地链接用的是 IPv6 地址；本机 IPv6 入口的节点会自己再加 -v6
+  local n=${1%-v6}
+  echo "${n:-线路$2}"
+}
 add_line() {
   local ID tag="" a l; ID=$(next_id)
   LN=0; LH=(); LP=(); LM=(); LW=(); HH=(); HP=(); HM=(); HW=()
@@ -577,7 +582,12 @@ add_line() {
       [[ -z $tag ]] && tag=$P_TAG
       [[ -n ${HOP:-} ]] && { HH[LN]=$hh; HP[LN]=$hpp; HM[LN]=$hm; HW[LN]=$hw; }
     done
-    NAME=${NAME:-${tag:-线路$ID}}
+    if [[ -z ${NAME:-} ]]; then
+      local def; def=$(name_default "$tag" "$ID")
+      # 一键命令在终端里运行时也问名字（直接回车用默认）；脚本里调用（没有终端）不问
+      [[ -t 0 ]] && { read -r -p "线路名称（显示在客户端里，直接回车用 $def）: " NAME || NAME=""; }
+      NAME=${NAME:-$def}
+    fi
   else
     ask_landing 1 "落地" || return; LN=1; tag=$LTAG
     while :; do
@@ -587,7 +597,7 @@ add_line() {
       ask_landing $((LN + 1)) "备用落地 $LN" && LN=$((LN + 1))
     done
     echo
-    NAME=$(ask "线路名称（显示在客户端里）" "${tag:-线路$ID}")
+    NAME=$(ask "线路名称（显示在客户端里）" "$(name_default "$tag" "$ID")")
   fi
   NAME=${NAME//[\"\'\\]/}
   ask_entry
