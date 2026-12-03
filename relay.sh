@@ -12,7 +12,7 @@
 set -o pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"   # cron 里 PATH 很短，找不到 ufw / rc-service 等
 
-RELAY_VER="1.2.2"
+RELAY_VER="1.2.3"
 SCRIPT_URL="${RELAY_URL:-https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh}"
 
 BASE=/etc/relay
@@ -76,7 +76,19 @@ get_ip() {
   [[ $IP6 == *:* ]] || IP6=""; [[ $IP4 == *.* ]] || IP4=""
   [[ -n $IP4 || -n $IP6 ]] || die "获取公网 IP 失败"
 }
-entry_hosts() { [[ -z $IP4$IP6 ]] && get_ip; echo "$IP4 $IP6"; }
+ENTRY_IP=both; [[ -f $BASE/entry.env ]] && . "$BASE/entry.env"   # relay entry：客户端链接 / 订阅用哪个入口地址 both|4|6
+entry_hosts() { [[ -z $IP4$IP6 ]] && get_ip; case $ENTRY_IP in 6) echo "${IP6:-$IP4}" ;; 4) echo "${IP4:-$IP6}" ;; *) echo "$IP4 $IP6" ;; esac; }
+entry_label() { case $ENTRY_IP in 6) echo "只用 IPv6 入口" ;; 4) echo "只用 IPv4 入口" ;; *) echo "IPv4 + IPv6 入口" ;; esac; }
+entry_set() {   # entry_set both|4|6：只改客户端链接 / 订阅，入口照常同时监听 IPv4 和 IPv6
+  case $1 in
+    "") echo "客户端链接 / 订阅：$(entry_label)"; return ;;
+    both|4|6) ;;
+    *) die "用法：relay entry [both|4|6]" ;;
+  esac
+  ENTRY_IP=$1; mkdir -p "$BASE"; printf "ENTRY_IP='%s'\n" "$1" >"$BASE/entry.env"; chmod 600 "$BASE/entry.env"
+  gen_sub
+  green "客户端链接 / 订阅：$(entry_label)（入口仍然同时监听 IPv4 和 IPv6；客户端点「更新订阅」生效）"
+}
 
 port_used() { ss -Hlntu 2>/dev/null | awk '{print $5}' | grep -Eq "[:.]$1\$"; }
 rand_port() {
@@ -1165,6 +1177,7 @@ usage() {
       relay sub [on|reset|off]  订阅：开启·查看（自动用 IP 证书走 HTTPS）/ 换地址 / 关闭
       relay cert [renew]     查看订阅证书 / 立即续签
       relay status           运行状态
+      relay entry [both|4|6] 客户端链接 / 订阅只给 IPv6 或 IPv4 入口（默认 both；不影响监听）
       relay xray [compat|latest|v26.6.27]  查看 / 切换 Xray 版本
       relay update           更新脚本
       relay uninstall        卸载
@@ -1181,6 +1194,7 @@ case $1 in
   del|remove) del_line "$2" ;;
   sub) case $2 in reset) sub_reset ;; off) sub_disable ;; *) NONINT=1 sub_enable ;; esac ;;
   status) status ;;
+  entry) entry_set "$2" ;;
   xray) if [[ -n $2 ]]; then set_xray_ver "$2"; else echo "Xray：$( [[ -x $BIN ]] && xray_cur || echo 未安装)（设置：$XRAY_VER）"; fi ;;
   update) self_update "$2" ;;
   migrate) migrate ;;

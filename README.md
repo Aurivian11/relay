@@ -29,7 +29,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/Aurivian11/relay/main/relay.sh
 以后输入 `relay` 打开菜单：
 
 ```
-=========== Relay 中转一键脚本 v1.2.2 ===========
+=========== Relay 中转一键脚本 v1.2.3 ===========
   1) 添加线路（粘贴落地 ss:// 链接或手动填写，可加跳板 / 备用落地）
   2) 查看线路（客户端链接 / 二维码 / Clash）
   3) 测试线路（整条线路 + 每个落地单独测）
@@ -101,6 +101,7 @@ relay test                  # 测试全部线路（relay test 2 只测第 2 条�
 relay del 2                 # 删除第 2 条线路
 relay sub                   # 开启订阅 / 查看订阅地址（sub reset 换地址，sub off 关闭）
 relay status                # 运行状态
+relay entry 6               # 客户端链接 / 订阅只给 IPv6 入口（4 = 只给 IPv4，both = 都给，默认 both）
 relay xray compat           # Xray 换成兼容版 v26.6.27（latest 最新版，或写版本号）
 relay update                # 更新脚本（线路和客户端链接不变）
 relay uninstall             # 卸载
@@ -141,6 +142,7 @@ relay uninstall             # 卸载
 | `/etc/relay/lines/` | 每条线路的参数（权限 600） |
 | `/etc/relay/xray.json` | 生成的 Xray 配置 |
 | `/etc/relay/www/` | 订阅文件 |
+| `/etc/relay/entry.env` | `relay entry` 的设置（客户端链接用哪个入口地址） |
 | `/etc/relay/cert/` | 订阅用的证书（指向 `/etc/ipcert/` 或 3x-ui 等的证书文件） |
 | `/etc/ipcert/` | relay / onekey 自己申请的证书（共用），没有程序用了会自动删除 |
 | `/usr/local/bin/relay` | 菜单命令 |
